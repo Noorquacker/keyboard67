@@ -72,19 +72,23 @@ Profiled with `simpleperf` on device; fixes so far:
 | Guest threads (with their JITs) are pooled instead of destroyed (`cpu.cpp`) | the preload thread's warm JIT is inherited by the GL thread, and by a new GL thread after the view is recreated |
 | Block-profile warm-up (`warmup.cpp`, dynarmic patch `Jit::Precompile`) | compiled block addresses are saved to `files/ninbridge-blocks.bin`; the next start precompiles them in the background (~2 s for ~130k blocks) |
 
-### December 2026: engine time per frame down ~8x
+### December 2026: typing 2.5 to 4 times faster
 
-Measured with `tools/headless` (`NB_BENCH=12`) on the Pixel 9a's fastest core. This is engine time
-only: the harness has no real GL driver.
+Measured with `tools/headless` (`NB_BENCH=12`), changed to dismiss the first-run tutorial, typing ten letters per
+round. This is engine time only: the harness has no real GL driver. x86_64 desktop, first round after warm-up:
 
 | | Before | After |
 |---|---|---|
-| Step, warm start | 1.47 ms | 0.163 ms |
-| Step, cold start | 1.25 ms | 0.163 ms |
-| Touch, warm start | 0.12 ms | 0.009 ms |
-| Warm-up compile (~119k blocks) | 1490 ms | ~710 ms |
-| Anonymous memory, cold start | 249 MB | 59 MB |
-| x86_64 desktop: init / step | 2550 ms / 2.0 ms | 2070 ms / 0.25 ms |
+| Touch | 11.9 ms | 4.9 ms |
+| Frame while typing | 2.6 ms | 0.7 ms |
+| One round (20 touches, 90 frames) | 475 ms | 159 ms |
+| Start-up (`init`) | 2495 ms | 2009 ms |
+| Anonymous memory | 227 MB | 194 MB |
+
+An earlier version of this table claimed 8 times and 190 MB less. Those runs never typed anything: a fresh profile
+starts with a tutorial that swallows all touches, so they measured the tutorial screen. The harness on this branch
+still does. For that idle screen, on the Pixel 9a's fastest core, a frame went from 1.47 to 0.163 ms and the warm-up
+compile (~119k blocks) from 1490 to ~710 ms.
 
 | Fix | Effect |
 |---|---|
