@@ -1,8 +1,11 @@
 #include <cxxabi.h>
 #include <elf.h>
+#include <fcntl.h>
 #include <sys/mman.h>
+#include <unistd.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <mutex>
 #include <unordered_map>
 
@@ -11,6 +14,9 @@
 
 #ifndef PT_ARM_EXIDX
 #define PT_ARM_EXIDX 0x70000001
+#endif
+#ifndef PT_GNU_RELRO
+#define PT_GNU_RELRO 0x6474e552
 #endif
 #ifndef R_ARM_ABS32
 #define R_ARM_ABS32 2
@@ -31,12 +37,64 @@ struct Loaded {
     gaddr base = 0;
     u32 image_size = 0;
     gaddr code_lo = 0, code_hi = 0;  // executable PT_LOAD
+    // Ranges the JIT may read at compile time. Empty until relocation is finished.
+    gaddr const_lo[2] = {}, const_hi[2] = {};
     u32 image_id = 0;                // hash of the build-id note
     gaddr exidx = 0;
     u32 exidx_count = 0;
-    std::unordered_map<std::string, gaddr> exports;
-    std::vector<std::pair<gaddr, gaddr>> funcs;  // (address, guest name pointer), sorted
+    gaddr symtab = 0, strtab = 0, hash = 0;
+    u32 nsyms = 0;
 } L;
+
+const Elf32_Sym* sym(u32 i) { return hp<Elf32_Sym>(L.symtab + i * u32(sizeof(Elf32_Sym))); }
+
+// The guest functions sorted by address: (address, guest name pointer). Only crash dumps and thread
+// start-up messages need it, so it is built on first use.
+const std::vector<std::pair<gaddr, gaddr>>& functions() {
+    static const auto funcs = [] {
+        std::vector<std::pair<gaddr, gaddr>> v;
+        for (u32 i = 1; i < L.nsyms; ++i) {
+            const Elf32_Sym* s = sym(i);
+            int bind = ELF32_ST_BIND(s->st_info);
+            if (s->st_shndx == SHN_UNDEF || ELF32_ST_TYPE(s->st_info) != STT_FUNC) continue;
+            if (bind == STB_GLOBAL || bind == STB_WEAK) v.push_back({(L.base + s->st_value) & ~1u, L.strtab + s->st_name});
+        }
+        std::sort(v.begin(), v.end());
+        return v;
+    }();
+    return funcs;
+}
+
+// Maps the whole host pages of [src, src + size), part of the embedded image, at dst straight from
+// the file this library was loaded from (the .so, or the APK holding it), so that they stay clean,
+// evictable page cache instead of a second, dirty copy. Returns the number of bytes mapped.
+u32 map_from_own_file(gaddr dst, const u8* src, u32 size) {
+    size &= ~(g_host_page - 1);
+    if (!size || (dst & (g_host_page - 1))) return 0;
+    FILE* maps = fopen("/proc/self/maps", "re");
+    if (!maps) return 0;
+    char line[4096], path[4096];
+    u32 mapped = 0;
+    while (fgets(line, sizeof line, maps)) {
+        unsigned long long lo, hi, off;
+        if (sscanf(line, "%llx-%llx %*s %llx %*s %*s %4095[^\n]", &lo, &hi, &off, path) != 4) continue;
+        const auto s = reinterpret_cast<uintptr_t>(src);
+        if (s < lo || s >= hi) continue;
+        off += s - lo;
+        if (path[0] != '/' || s + size > hi || (off & (g_host_page - 1))) break;
+        int fd = open(path, O_RDONLY | O_CLOEXEC);
+        if (fd < 0) break;
+        // The path could have been replaced since (app update): make sure it still is this image.
+        u8 head[64];
+        if (pread(fd, head, sizeof head, off_t(off)) == ssize_t(sizeof head) && memcmp(head, src, sizeof head) == 0 &&
+            mmap(h(dst), size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_FIXED, fd, off_t(off)) != MAP_FAILED)
+            mapped = size;
+        close(fd);
+        break;
+    }
+    fclose(maps);
+    return mapped;
+}
 
 std::unordered_map<std::string, gaddr> g_stub_cache;
 
@@ -106,6 +164,7 @@ void load_image(const u8* img, size_t size, gaddr base) {
 
     u32 max_va = 0;
     const Elf32_Phdr* dyn = nullptr;
+    const Elf32_Phdr* relro = nullptr;
     for (int i = 0; i < eh->e_phnum; ++i) {
         if (ph[i].p_type == PT_LOAD) max_va = std::max(max_va, ph[i].p_vaddr + ph[i].p_memsz);
         if (ph[i].p_type == PT_LOAD && (ph[i].p_flags & PF_X)) {
@@ -118,6 +177,7 @@ void load_image(const u8* img, size_t size, gaddr base) {
             L.image_id = hsh ^ u32(size);
         }
         if (ph[i].p_type == PT_DYNAMIC) dyn = &ph[i];
+        if (ph[i].p_type == PT_GNU_RELRO) relro = &ph[i];
         if (ph[i].p_type == PT_ARM_EXIDX) {
             L.exidx = base + ph[i].p_vaddr;
             L.exidx_count = ph[i].p_memsz / 8;
@@ -129,20 +189,25 @@ void load_image(const u8* img, size_t size, gaddr base) {
     for (int i = 0; i < eh->e_phnum; ++i) {
         if (ph[i].p_type != PT_LOAD) continue;
         if (ph[i].p_offset + ph[i].p_filesz > size) fatal("truncated guest image");
-        memcpy(h(base + ph[i].p_vaddr), img + ph[i].p_offset, ph[i].p_filesz);
+        u32 done = ph[i].p_flags & PF_W ? 0 : map_from_own_file(base + ph[i].p_vaddr, img + ph[i].p_offset, ph[i].p_filesz);
+        if (done) NB_LOGI("guest text: %u KB mapped from the library file", done >> 10);
+        memcpy(h(base + ph[i].p_vaddr + done), img + ph[i].p_offset + done, ph[i].p_filesz - done);
     }
     if (!dyn) fatal("guest image has no PT_DYNAMIC");
 
-    gaddr symtab = 0, strtab = 0, rel = 0, jmprel = 0, init_array = 0, init_fn = 0;
-    u32 relsz = 0, pltrelsz = 0, init_array_sz = 0, nsyms = 0;
+    gaddr rel = 0, jmprel = 0, init_array = 0, init_fn = 0;
+    u32 relsz = 0, pltrelsz = 0, init_array_sz = 0;
     for (gaddr d = base + dyn->p_vaddr;; d += 8) {
         s32 tag = rd<s32>(d);
         u32 val = rd<u32>(d + 4);
         if (tag == DT_NULL) break;
         switch (tag) {
-        case DT_SYMTAB: symtab = base + val; break;
-        case DT_STRTAB: strtab = base + val; break;
-        case DT_HASH: nsyms = rd<u32>(base + val + 4); break;
+        case DT_SYMTAB: L.symtab = base + val; break;
+        case DT_STRTAB: L.strtab = base + val; break;
+        case DT_HASH:
+            L.hash = base + val;
+            L.nsyms = rd<u32>(L.hash + 4);
+            break;
         case DT_REL: rel = base + val; break;
         case DT_RELSZ: relsz = val; break;
         case DT_JMPREL: jmprel = base + val; break;
@@ -155,28 +220,21 @@ void load_image(const u8* img, size_t size, gaddr base) {
         }
     }
 
-    auto sym = [&](u32 i) { return hp<Elf32_Sym>(symtab + i * sizeof(Elf32_Sym)); };
-    for (u32 i = 1; i < nsyms; ++i) {
-        const Elf32_Sym* s = sym(i);
-        if (s->st_shndx == SHN_UNDEF) continue;
-        int bind = ELF32_ST_BIND(s->st_info), type = ELF32_ST_TYPE(s->st_info);
-        if (bind != STB_GLOBAL && bind != STB_WEAK) continue;
-        L.exports.emplace(hs(strtab + s->st_name), base + s->st_value);
-        if (type == STT_FUNC) L.funcs.push_back({(base + s->st_value) & ~1u, strtab + s->st_name});
-    }
-    std::sort(L.funcs.begin(), L.funcs.end());
-
-    std::vector<gaddr> resolved(nsyms, ~0u);
+    std::vector<gaddr> resolved(L.nsyms, ~0u);
     auto sym_addr = [&](u32 i) -> gaddr {
         if (resolved[i] != ~0u) return resolved[i];
         const Elf32_Sym* s = sym(i);
-        gaddr a = s->st_shndx != SHN_UNDEF ? base + s->st_value : resolve_import(hs(strtab + s->st_name));
+        const char* name = hs(L.strtab + s->st_name);
+        gaddr a = s->st_shndx != SHN_UNDEF ? base + s->st_value : resolve_import(name);
+        if (s->st_shndx != SHN_UNDEF && ELF32_ST_TYPE(s->st_info) == STT_FUNC) {
+            if (gaddr replacement = bind_override(name)) a = replacement;
+        }
         if (s->st_shndx != SHN_UNDEF && ELF32_ST_TYPE(s->st_info) == STT_GNU_IFUNC) {
             // The symbol's value is a resolver returning the real implementation (here: the
             // __atomic_* helpers behind libstdc++'s string refcounts). Binding the resolver itself
             // made every atomic op return a function pointer, so no string was ever freed.
             gaddr impl = gaddr(call_guest(a, {}));
-            NB_LOGI("ifunc %s resolved to %#x", hs(strtab + s->st_name), impl);
+            NB_LOGI("ifunc %s resolved to %#x", name, impl);
             a = impl;
         }
         return resolved[i] = a;
@@ -200,7 +258,16 @@ void load_image(const u8* img, size_t size, gaddr base) {
     apply(rel, relsz);
     apply(jmprel, pltrelsz);
     patch_plt(img, size, base);
-    NB_LOGI("guest library loaded at %#x (%u bytes, %zu exports, %zu stubs)", base, L.image_size, L.exports.size(),
+    // From here on neither the text segment nor the RELRO part of the data segment changes (a
+    // native linker would mprotect them read-only), so the JIT can fold literals, vtable and GOT
+    // loads, and link calls that go through them directly.
+    L.const_lo[0] = L.code_lo;
+    L.const_hi[0] = L.code_hi;
+    if (relro) {
+        L.const_lo[1] = base + relro->p_vaddr;
+        L.const_hi[1] = L.const_lo[1] + relro->p_memsz;
+    }
+    NB_LOGI("guest library loaded at %#x (%u bytes, %u symbols, %zu stubs)", base, L.image_size, L.nsyms,
             g_stub_cache.size());
 
     if (init_fn) call_guest(init_fn, {});
@@ -215,10 +282,27 @@ void load_image(const u8* img, size_t size, gaddr base) {
 
 u32 guest_image_id() { return L.image_id; }
 bool guest_is_code(gaddr pc) { return pc >= L.code_lo && pc < L.code_hi; }
+bool guest_is_constant(gaddr a) {
+    for (int i = 0; i < 2; ++i)
+        if (a >= L.const_lo[i] && u64(a) + 8 <= L.const_hi[i]) return true;
+    return false;
+}
 
 gaddr guest_sym(const char* name) {
-    auto it = L.exports.find(name);
-    return it == L.exports.end() ? 0 : it->second;
+    if (!L.hash) return 0;
+    u32 hsh = 0;  // SysV ELF hash
+    for (const char* p = name; *p; ++p) {
+        hsh = (hsh << 4) + u8(*p);
+        const u32 top = hsh & 0xf0000000;
+        hsh = (hsh ^ (top >> 24)) & ~top;
+    }
+    const u32 nbucket = rd<u32>(L.hash);
+    const gaddr bucket = L.hash + 8, chain = bucket + nbucket * 4;
+    for (u32 i = rd<u32>(bucket + hsh % nbucket * 4); i; i = rd<u32>(chain + i * 4)) {
+        const Elf32_Sym* s = sym(i);
+        if (s->st_shndx != SHN_UNDEF && strcmp(hs(L.strtab + s->st_name), name) == 0) return L.base + s->st_value;
+    }
+    return 0;
 }
 
 void guest_exidx(gaddr* start, u32* count) {
@@ -228,12 +312,13 @@ void guest_exidx(gaddr* start, u32* count) {
 
 std::string symbolize(gaddr pc) {
     char buf[512];
-    if (pc < L.base || pc >= L.base + L.image_size || L.funcs.empty()) {
+    if (pc < L.base || pc >= L.base + L.image_size || !L.symtab) {
         snprintf(buf, sizeof buf, "%#x", pc);
         return buf;
     }
-    auto it = std::upper_bound(L.funcs.begin(), L.funcs.end(), std::make_pair(pc, ~0u));
-    if (it == L.funcs.begin()) {
+    const auto& funcs = functions();
+    auto it = std::upper_bound(funcs.begin(), funcs.end(), std::make_pair(pc, ~0u));
+    if (it == funcs.begin()) {
         snprintf(buf, sizeof buf, "%#x (lib+%#x)", pc, pc - L.base);
         return buf;
     }

@@ -1,0 +1,209 @@
+diff --git a/src/dynarmic/backend/arm64/a32_address_space.cpp b/src/dynarmic/backend/arm64/a32_address_space.cpp
+index fa3388c..89c17a1 100644
+--- a/src/dynarmic/backend/arm64/a32_address_space.cpp
++++ b/src/dynarmic/backend/arm64/a32_address_space.cpp
+@@ -429,6 +429,7 @@ EmitConfig A32AddressSpace::GetEmitConfig() {
+         .recompile_on_fastmem_failure = conf.recompile_on_fastmem_failure,
+         .fastmem_address_space_bits = 32,
+         .silently_mirror_fastmem = true,
++        .fastmem_exclusive_access = conf.fastmem_exclusive_access,
+ 
+         .wall_clock_cntpct = conf.wall_clock_cntpct,
+         .enable_cycle_counting = conf.enable_cycle_counting,
+@@ -445,6 +446,8 @@ EmitConfig A32AddressSpace::GetEmitConfig() {
+         .state_nzcv_offset = offsetof(A32JitState, cpsr_nzcv),
+         .state_fpsr_offset = offsetof(A32JitState, fpsr),
+         .state_exclusive_state_offset = offsetof(A32JitState, exclusive_state),
++        .state_exclusive_address_offset = offsetof(A32JitState, exclusive_address),
++        .state_exclusive_value_offset = offsetof(A32JitState, exclusive_value),
+ 
+         .coprocessors = conf.coprocessors,
+ 
+diff --git a/src/dynarmic/backend/arm64/a32_jitstate.h b/src/dynarmic/backend/arm64/a32_jitstate.h
+index 978bf84..4a4a147 100644
+--- a/src/dynarmic/backend/arm64/a32_jitstate.h
++++ b/src/dynarmic/backend/arm64/a32_jitstate.h
+@@ -30,6 +30,9 @@ struct A32JitState {
+     alignas(16) std::array<u32, 64> ext_regs{};
+ 
+     u32 exclusive_state = 0;
++    // Reservation of an inline (fastmem) exclusive read
++    u32 exclusive_address = 0;
++    u64 exclusive_value = 0;
+ 
+     u32 Cpsr() const;
+     void SetCpsr(u32 cpsr);
+diff --git a/src/dynarmic/backend/arm64/emit_arm64.h b/src/dynarmic/backend/arm64/emit_arm64.h
+index a41706f..37824d6 100644
+--- a/src/dynarmic/backend/arm64/emit_arm64.h
++++ b/src/dynarmic/backend/arm64/emit_arm64.h
+@@ -136,6 +136,7 @@ struct EmitConfig {
+     bool recompile_on_fastmem_failure;
+     size_t fastmem_address_space_bits;
+     bool silently_mirror_fastmem;
++    bool fastmem_exclusive_access;
+ 
+     // Timing
+     bool wall_clock_cntpct;
+@@ -156,6 +157,8 @@ struct EmitConfig {
+     size_t state_nzcv_offset;
+     size_t state_fpsr_offset;
+     size_t state_exclusive_state_offset;
++    size_t state_exclusive_address_offset;
++    size_t state_exclusive_value_offset;
+ 
+     // A32 specific
+     std::array<std::shared_ptr<A32::Coprocessor>, 16> coprocessors{};
+diff --git a/src/dynarmic/backend/arm64/emit_arm64_memory.cpp b/src/dynarmic/backend/arm64/emit_arm64_memory.cpp
+index 8825184..2d5c113 100644
+--- a/src/dynarmic/backend/arm64/emit_arm64_memory.cpp
++++ b/src/dynarmic/backend/arm64/emit_arm64_memory.cpp
+@@ -625,6 +625,118 @@ void FastmemEmitWriteMemory(oaknut::CodeGenerator& code, EmitContext& ctx, IR::I
+     code.l(*end);
+ }
+ 
++// Inline exclusives (fastmem_exclusive_access). The reservation is this Jit's own (address, value)
++// pair and the store is a compare-and-swap against that value, so unlike the global monitor this
++// does not notice another core writing the same value back in between (ABA), as on x64.
++template<size_t bitsize>
++void FastmemEmitExclusiveReadMemory(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst, DoNotFastmemMarker marker) {
++    auto args = ctx.reg_alloc.GetArgumentInfo(inst);
++    auto Xaddr = ctx.reg_alloc.ReadX(args[1]);
++    auto Rvalue = ctx.reg_alloc.WriteReg<std::max<std::size_t>(bitsize, 32)>(inst);
++    ctx.fpsr.Spill();
++    ctx.reg_alloc.SpillFlags();
++    RegAlloc::Realize(Xaddr, Rvalue);
++
++    SharedLabel end = GenSharedLabel();
++
++    code.MOV(Wscratch0, 1);
++    code.STRB(Wscratch0, Xstate, ctx.conf.state_exclusive_state_offset);
++    code.STR(Xaddr->toW(), Xstate, ctx.conf.state_exclusive_address_offset);
++    // Load-acquire even for plain LDREX: at least as strong as the monitor's lock.
++    const auto fastmem_location = EmitMemoryLdr<bitsize>(code, Rvalue->index(), Xfastmem, Xaddr, true, true);
++
++    ctx.deferred_emits.emplace_back([&code, &ctx, inst, marker, Xaddr = *Xaddr, Rvalue = *Rvalue, end, fastmem_location] {
++        ctx.ebi.fastmem_patch_info.emplace_back(
++            FastmemPatchInfo{
++                .code_offset = fastmem_location - ctx.ebi.entry_point,
++                .marker = marker,
++                .fc = FakeCall{
++                    .call_pc = mcl::bit_cast<u64>(code.xptr<void*>()),
++                },
++                .recompile = false,  // the matching store would not see a monitor reservation
++            });
++
++        code.MOV(Xscratch0, Xaddr);
++        EmitRelocation(code, ctx, WrappedReadMemoryLinkTarget(bitsize));
++        code.DMB(oaknut::BarrierOp::ISH);
++        code.MOV(Rvalue.toX(), Xscratch0);
++        ctx.conf.emit_check_memory_abort(code, ctx, inst, *end);
++        code.B(*end);
++    });
++
++    code.l(*end);
++    code.STR(Rvalue->toX(), Xstate, ctx.conf.state_exclusive_value_offset);
++}
++
++template<size_t bitsize>
++void FastmemEmitExclusiveWriteMemory(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst, DoNotFastmemMarker marker) {
++    auto args = ctx.reg_alloc.GetArgumentInfo(inst);
++    auto Xaddr = ctx.reg_alloc.ReadX(args[1]);
++    auto Rvalue = ctx.reg_alloc.ReadReg<std::max<std::size_t>(bitsize, 32)>(args[2]);
++    auto Wstatus = ctx.reg_alloc.WriteW(inst);
++    ctx.fpsr.Spill();
++    ctx.reg_alloc.SpillFlags();
++    RegAlloc::Realize(Xaddr, Rvalue, Wstatus);
++
++    SharedLabel end = GenSharedLabel();
++    oaknut::Label retry;
++
++    code.MOV(Wstatus, 1);
++    code.LDRB(Wscratch0, Xstate, ctx.conf.state_exclusive_state_offset);
++    code.CBZ(Wscratch0, *end);
++    code.STRB(WZR, Xstate, ctx.conf.state_exclusive_state_offset);
++    code.LDR(Wscratch0, Xstate, ctx.conf.state_exclusive_address_offset);
++    code.CMP(Wscratch0, Xaddr->toW());
++    code.B(NE, *end);
++
++    code.LDR(Xscratch2, Xstate, ctx.conf.state_exclusive_value_offset);
++    code.ADD(Xscratch0, Xfastmem, Xaddr->toW(), oaknut::AddSubExt::UXTW);
++    code.l(retry);
++    const auto fastmem_location = code.xptr<CodePtr>();
++    if constexpr (bitsize == 8) {
++        code.LDAXRB(Wscratch1, Xscratch0);
++    } else if constexpr (bitsize == 16) {
++        code.LDAXRH(Wscratch1, Xscratch0);
++    } else if constexpr (bitsize == 32) {
++        code.LDAXR(Wscratch1, Xscratch0);
++    } else {
++        code.LDAXR(Xscratch1, Xscratch0);
++    }
++    code.CMP(Xscratch1, Xscratch2);
++    code.B(NE, *end);
++    if constexpr (bitsize == 8) {
++        code.STLXRB(Wstatus, Rvalue, Xscratch0);
++    } else if constexpr (bitsize == 16) {
++        code.STLXRH(Wstatus, Rvalue, Xscratch0);
++    } else {
++        code.STLXR(Wstatus, Rvalue, Xscratch0);
++    }
++    code.CBNZ(Wstatus, retry);
++
++    ctx.deferred_emits.emplace_back([&code, &ctx, inst, marker, Xaddr = *Xaddr, Rvalue = *Rvalue, Wstatus = *Wstatus, end, fastmem_location] {
++        ctx.ebi.fastmem_patch_info.emplace_back(
++            FastmemPatchInfo{
++                .code_offset = fastmem_location - ctx.ebi.entry_point,
++                .marker = marker,
++                .fc = FakeCall{
++                    .call_pc = mcl::bit_cast<u64>(code.xptr<void*>()),
++                },
++                .recompile = false,
++            });
++
++        code.MOV(Xscratch0, Xaddr);
++        code.MOV(Xscratch1, Rvalue.toX());
++        code.DMB(oaknut::BarrierOp::ISH);
++        EmitRelocation(code, ctx, WrappedWriteMemoryLinkTarget(bitsize));
++        code.DMB(oaknut::BarrierOp::ISH);
++        code.MOV(Wstatus, 0);
++        ctx.conf.emit_check_memory_abort(code, ctx, inst, *end);
++        code.B(*end);
++    });
++
++    code.l(*end);
++}
++
+ }  // namespace
+ 
+ template<size_t bitsize>
+@@ -640,6 +752,14 @@ void EmitReadMemory(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* ins
+ 
+ template<size_t bitsize>
+ void EmitExclusiveReadMemory(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
++    if constexpr (bitsize <= 64) {
++        if (ctx.conf.fastmem_exclusive_access && ShouldExt32(ctx)) {
++            if (const auto marker = ShouldFastmem(ctx, inst)) {
++                FastmemEmitExclusiveReadMemory<bitsize>(code, ctx, inst, *marker);
++                return;
++            }
++        }
++    }
+     CallbackOnlyEmitExclusiveReadMemory<bitsize>(code, ctx, inst);
+ }
+ 
+@@ -656,6 +776,14 @@ void EmitWriteMemory(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* in
+ 
+ template<size_t bitsize>
+ void EmitExclusiveWriteMemory(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
++    if constexpr (bitsize <= 64) {
++        if (ctx.conf.fastmem_exclusive_access && ShouldExt32(ctx)) {
++            if (const auto marker = ShouldFastmem(ctx, inst)) {
++                FastmemEmitExclusiveWriteMemory<bitsize>(code, ctx, inst, *marker);
++                return;
++            }
++        }
++    }
+     CallbackOnlyEmitExclusiveWriteMemory<bitsize>(code, ctx, inst);
+ }
+ 

@@ -17,18 +17,36 @@ thread_local GLuint t_array_buffer = 0;
 // they read). If two consecutive frames hash the same, the picture is static and the Java side can
 // stop requesting frames until something happens.
 
-u64 g_frame_hash = 1469598103934665603ull;
+constexpr u64 kHashSeed = 0xa0761d6478bd642full, kHashMul = 0xe7037ed1a0b428dbull;
+u64 g_frame_hash = kHashSeed;
 u64 g_upload_nonce = 0;
 
+// Folded 64x64 -> 128 bit multiply (as in wyhash): one multiplication per 16 bytes of input. Every
+// vertex of every frame goes through here.
+inline u64 fold_mul(u64 a, u64 b) {
+    const unsigned __int128 m = static_cast<unsigned __int128>(a) * b;
+    return u64(m) ^ u64(m >> 64);
+}
 inline void mix(const void* p, size_t n) {
     auto* b = static_cast<const u8*>(p);
-    u64 x = g_frame_hash;
-    for (size_t i = 0; i < n; ++i) x = (x ^ b[i]) * 1099511628211ull;
+    u64 x = g_frame_hash, w[2];
+    for (; n >= 16; b += 16, n -= 16) {
+        std::memcpy(w, b, 16);
+        x = fold_mul(w[0] ^ x, w[1] ^ kHashMul);
+    }
+    if (n) {
+        w[0] = w[1] = 0;
+        std::memcpy(w, b, n);
+        x = fold_mul(w[0] ^ x, w[1] ^ kHashMul ^ n);
+    }
     g_frame_hash = x;
 }
 template <class T>
 inline void mixv(T v) {
-    mix(&v, sizeof v);
+    static_assert(sizeof v <= 8);
+    u64 w = 0;
+    std::memcpy(&w, &v, sizeof v);
+    g_frame_hash = fold_mul(w ^ g_frame_hash, kHashMul);
 }
 
 struct Attrib {
@@ -163,7 +181,7 @@ bool gles_take_frame_changed() {
     static u64 prev = 0;
     bool changed = g_frame_hash != prev;
     prev = g_frame_hash;
-    g_frame_hash = 1469598103934665603ull;
+    g_frame_hash = kHashSeed;
     return changed;
 }
 

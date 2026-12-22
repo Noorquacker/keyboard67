@@ -181,6 +181,15 @@ Cpu::Cpu(GuestThread* t, int depth) : thread(t), depth(depth), pid(alloc_pid()) 
     cfg.arch_version = Dynarmic::A32::ArchVersion::v7;
     cfg.fastmem_pointer = reinterpret_cast<uintptr_t>(g_base);
     cfg.enable_cycle_counting = false;
+    // Halts come only from SVC handlers on this thread (return trap, pthread_exit, cacheflush).
+    cfg.halt_only_from_callbacks = true;
+    // Inline ldrex/strex: refcounts and guest locks use them constantly. The guest only builds
+    // counters and compare-and-swap from them, for which comparing values is sufficient.
+    cfg.fastmem_exclusive_access = true;
+    // The x86_64 backend would otherwise also check every other CPU's reservation on each strex
+    // (kMaxCpus of them); arm64's inline version only ever compares the value.
+    cfg.unsafe_optimizations = true;
+    cfg.optimizations = Dynarmic::all_safe_optimizations | Dynarmic::OptimizationFlag::Unsafe_IgnoreGlobalMonitor;
     // The guest never modifies its own code, and the range index costs ~100+ MB of host heap.
     cfg.track_code_ranges = false;
     // Every thread has its own JIT (dynarmic is not re-entrant); nested ones run little code.
@@ -312,13 +321,6 @@ void Cpu::CallSVC(u32 swi) {
         returned = true;
         jit->HaltExecution();
         return;
-    case kSvcKuserCmpxchg: {
-        bool ok = cas<u32>(r[2], r[1], r[0]);
-        r[0] = ok ? 0 : 1;
-        u32 cpsr = jit->Cpsr();
-        jit->SetCpsr(ok ? (cpsr | (1u << 29)) : (cpsr & ~(1u << 29)));
-        return;
-    }
     case kSvcKuserCmpxchg64: {
         u64 oldv = rd<u64>(r[0]), newv = rd<u64>(r[1]);
         bool ok = cas<u64>(r[2], newv, oldv);
@@ -503,8 +505,18 @@ void cpu_init() {
     wr<u32>(kKuserPage + 0xf64, kArmBxLr);
     wr<u32>(kKuserPage + 0xfa0, kArmDmbIsh);
     wr<u32>(kKuserPage + 0xfa4, kArmBxLr);
-    wr<u32>(kKuserPage + 0xfc0, kArmSvc | kSvcKuserCmpxchg);
-    wr<u32>(kKuserPage + 0xfc4, kArmBxLr);
+    // __kuser_cmpxchg(old, new, ptr): r0 = 0 and C set on success. Guest code rather than an SVC,
+    // so the JIT can link straight to it; every std::string copy goes through here.
+    static constexpr u32 kCmpxchg[] = {
+        0xe1923f9f,  // 1: ldrex   r3, [r2]
+        0xe0533000,  //    subs    r3, r3, r0
+        0x01823f91,  //    strexeq r3, r1, [r2]
+        0x03330001,  //    teqeq   r3, #1
+        0x0afffffa,  //    beq     1b
+        0xe2730000,  //    rsbs    r0, r3, #0
+        kArmBxLr,
+    };
+    for (u32 i = 0; i < std::size(kCmpxchg); ++i) wr<u32>(kKuserPage + 0xfc0 + i * 4, kCmpxchg[i]);
     wr<u32>(kKuserPage + 0xfe0, kArmSvc | kSvcKuserGetTls);
     wr<u32>(kKuserPage + 0xfe4, kArmBxLr);
     wr<u32>(kKuserPage + 0xffc, 5);  // __kuser_helper_version

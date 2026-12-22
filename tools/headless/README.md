@@ -19,5 +19,11 @@ diff x86.txt arm64.txt
 
 `FAKEGL_TRACE_FRAME=<n>` dumps every GL call of frame n to stderr.
 
-Result (2026-10-21): identical except frame 7, which also differs between two x86_64 runs
-(host noise), over init + 180 frames with ~45 taps.
+- `NB_BENCH=<rounds>` times start-up and typing instead of printing hashes (summary on stderr).
+- `NB_SELFTEST=1` compares the arithmetic replacements in `bridge/overrides.cpp` with the library's
+  own routines.
+
+Use the same home directory path, emptied, for runs you compare. The engine uploads uninitialised
+memory as a texture and orders some draws by pointer value, so anything that shifts the guest heap
+(even a longer path) changes the hashes of some frames. Under the same conditions x86_64 and arm64
+are identical (2026-12-22), over init + 180 frames with ~45 taps.

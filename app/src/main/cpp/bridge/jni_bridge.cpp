@@ -41,7 +41,7 @@ JNIEnv* env() {
 // ------------------------------------------------------------------ reference table
 
 constexpr u32 kMaxRefs = 1u << 20;
-constexpr u32 kGlobalFrame = 0, kWeakFrame = 1;
+constexpr u32 kGlobalFrame = 0, kWeakFrame = 1, kClassFrame = 2;
 
 struct Slot {
     jobject obj;
@@ -52,7 +52,7 @@ Slot* g_slots = nullptr;
 std::mutex g_ref_mu;
 std::vector<u32> g_ref_free;
 u32 g_ref_next = 1;
-std::atomic<u32> g_frame_ids{2};
+std::atomic<u32> g_frame_ids{3};
 
 struct Frame {
     u32 id;
@@ -547,10 +547,27 @@ void jni_release_critical(Ctx& c) {
 
 void jni_GetVersion(Ctx& c) { c.ret(JNI_VERSION_1_6); }
 
+std::mutex g_class_mu;
+std::unordered_map<std::string, u32> g_class_handles;
+
+// Classes get one permanent handle each instead of a local reference: the engine keeps them across
+// native calls (see x_initenv in overrides.cpp).
 void jni_FindClass(Ctx& c) {
     c.a32();
     const char* name = hs(c.a32());
-    c.ret(local(env()->FindClass(name)));
+    std::lock_guard lk(g_class_mu);
+    auto it = g_class_handles.find(name);
+    if (it == g_class_handles.end()) {
+        JNIEnv* e = env();
+        jclass cls = e->FindClass(name);
+        if (!cls) {
+            c.ret(0);  // with the exception pending, as in JNI
+            return;
+        }
+        it = g_class_handles.emplace(name, global(e->NewGlobalRef(cls), kClassFrame)).first;
+        e->DeleteLocalRef(cls);
+    }
+    c.ret(it->second);
 }
 void jni_GetSuperclass(Ctx& c) {
     c.a32();
@@ -624,6 +641,7 @@ void jni_DeleteLocalRef(Ctx& c) {
     if (!hnd) return;
     jobject o = obj(hnd);
     u32 frame = g_slots[hnd >> 2].frame;
+    if (frame == kClassFrame) return;  // the guest believes FindClass returned a local reference
     if (frame == kGlobalFrame || frame == kWeakFrame) {
         NB_LOGW("guest DeleteLocalRef on a global reference %#x ignored", hnd);
         return;

@@ -1,0 +1,154 @@
+diff --git a/src/dynarmic/backend/arm64/a32_address_space.cpp b/src/dynarmic/backend/arm64/a32_address_space.cpp
+index 8266d4e..8fbd699 100644
+--- a/src/dynarmic/backend/arm64/a32_address_space.cpp
++++ b/src/dynarmic/backend/arm64/a32_address_space.cpp
+@@ -171,8 +171,7 @@ IR::Block A32AddressSpace::GenerateIR(IR::LocationDescriptor descriptor) const {
+         Optimization::DeadCodeElimination(ir_block);
+     }
+     if (conf.HasOptimization(OptimizationFlag::ConstProp)) {
+-        Optimization::A32ConstantMemoryReads(ir_block, conf.callbacks);
+-        Optimization::ConstantPropagation(ir_block);
++        Optimization::A32ConstantLoadsAndBranches(ir_block, conf.callbacks);
+         Optimization::DeadCodeElimination(ir_block);
+     }
+     Optimization::IdentityRemovalPass(ir_block);
+diff --git a/src/dynarmic/backend/x64/a32_interface.cpp b/src/dynarmic/backend/x64/a32_interface.cpp
+index ea1c25e..58e6f14 100644
+--- a/src/dynarmic/backend/x64/a32_interface.cpp
++++ b/src/dynarmic/backend/x64/a32_interface.cpp
+@@ -221,8 +221,7 @@ private:
+             Optimization::DeadCodeElimination(ir_block);
+         }
+         if (conf.HasOptimization(OptimizationFlag::ConstProp)) {
+-            Optimization::A32ConstantMemoryReads(ir_block, conf.callbacks);
+-            Optimization::ConstantPropagation(ir_block);
++            Optimization::A32ConstantLoadsAndBranches(ir_block, conf.callbacks);
+             Optimization::DeadCodeElimination(ir_block);
+         }
+         Optimization::IdentityRemovalPass(ir_block);
+diff --git a/src/dynarmic/ir/opt/a32_constant_memory_reads_pass.cpp b/src/dynarmic/ir/opt/a32_constant_memory_reads_pass.cpp
+index 9699f18..2172da8 100644
+--- a/src/dynarmic/ir/opt/a32_constant_memory_reads_pass.cpp
++++ b/src/dynarmic/ir/opt/a32_constant_memory_reads_pass.cpp
+@@ -3,14 +3,21 @@
+  * SPDX-License-Identifier: 0BSD
+  */
+ 
++#include <boost/variant/get.hpp>
++#include <mcl/bit/bit_field.hpp>
++#include <mcl/iterator/reverse.hpp>
++
++#include "dynarmic/frontend/A32/a32_location_descriptor.h"
+ #include "dynarmic/interface/A32/config.h"
+ #include "dynarmic/ir/basic_block.h"
+ #include "dynarmic/ir/opcodes.h"
+ #include "dynarmic/ir/opt/passes.h"
++#include "dynarmic/ir/terminal.h"
+ 
+ namespace Dynarmic::Optimization {
+ 
+-void A32ConstantMemoryReads(IR::Block& block, A32::UserCallbacks* cb) {
++bool A32ConstantMemoryReads(IR::Block& block, A32::UserCallbacks* cb) {
++    bool changed = false;
+     for (auto& inst : block) {
+         switch (inst.GetOpcode()) {
+         case IR::Opcode::A32ReadMemory8: {
+@@ -22,6 +29,7 @@ void A32ConstantMemoryReads(IR::Block& block, A32::UserCallbacks* cb) {
+             if (cb->IsReadOnlyMemory(vaddr)) {
+                 const u8 value_from_memory = cb->MemoryRead8(vaddr);
+                 inst.ReplaceUsesWith(IR::Value{value_from_memory});
++                changed = true;
+             }
+             break;
+         }
+@@ -34,6 +42,7 @@ void A32ConstantMemoryReads(IR::Block& block, A32::UserCallbacks* cb) {
+             if (cb->IsReadOnlyMemory(vaddr)) {
+                 const u16 value_from_memory = cb->MemoryRead16(vaddr);
+                 inst.ReplaceUsesWith(IR::Value{value_from_memory});
++                changed = true;
+             }
+             break;
+         }
+@@ -46,6 +55,7 @@ void A32ConstantMemoryReads(IR::Block& block, A32::UserCallbacks* cb) {
+             if (cb->IsReadOnlyMemory(vaddr)) {
+                 const u32 value_from_memory = cb->MemoryRead32(vaddr);
+                 inst.ReplaceUsesWith(IR::Value{value_from_memory});
++                changed = true;
+             }
+             break;
+         }
+@@ -58,6 +68,7 @@ void A32ConstantMemoryReads(IR::Block& block, A32::UserCallbacks* cb) {
+             if (cb->IsReadOnlyMemory(vaddr)) {
+                 const u64 value_from_memory = cb->MemoryRead64(vaddr);
+                 inst.ReplaceUsesWith(IR::Value{value_from_memory});
++                changed = true;
+             }
+             break;
+         }
+@@ -65,6 +76,50 @@ void A32ConstantMemoryReads(IR::Block& block, A32::UserCallbacks* cb) {
+             break;
+         }
+     }
++    return changed;
++}
++
++static void LinkConstantBranch(IR::Block& block) {
++    const IR::Terminal terminal = block.GetTerminal();
++    if (!boost::get<IR::Term::FastDispatchHint>(&terminal)) {
++        return;
++    }
++
++    IR::Inst* upper_update = nullptr;
++    IR::Inst* branch = nullptr;
++    for (auto& inst : mcl::iterator::reverse(block)) {
++        if (inst.GetOpcode() == IR::Opcode::A32BXWritePC && !branch) {
++            branch = &inst;
++        } else if (inst.GetOpcode() == IR::Opcode::A32UpdateUpperLocationDescriptor) {
++            upper_update = &inst;
++        }
++    }
++    if (!branch || !branch->GetArg(0).IsImmediate()) {
++        return;
++    }
++
++    // Must describe the same state the backends' A32BXWritePC would have written.
++    const u32 target = branch->GetArg(0).GetU32();
++    const bool thumb = mcl::bit::get_bit<0>(target);
++    const auto next = A32::LocationDescriptor{block.EndLocation()}
++                          .SetSingleStepping(false)
++                          .SetTFlag(thumb)
++                          .SetPC(target & (thumb ? 0xFFFFFFFE : 0xFFFFFFFC));
++
++    branch->Invalidate();
++    if (upper_update) {
++        upper_update->Invalidate();
++    }
++    block.ReplaceTerminal(IR::Term::LinkBlock{next});
++}
++
++void A32ConstantLoadsAndBranches(IR::Block& block, A32::UserCallbacks* cb) {
++    ConstantPropagation(block);
++    // A folded load can make the next address constant (PIC literal -> GOT slot -> function).
++    for (int i = 0; i < 3 && A32ConstantMemoryReads(block, cb); i++) {
++        ConstantPropagation(block);
++    }
++    LinkConstantBranch(block);
+ }
+ 
+ }  // namespace Dynarmic::Optimization
+diff --git a/src/dynarmic/ir/opt/passes.h b/src/dynarmic/ir/opt/passes.h
+index 703145b..b66ab5d 100644
+--- a/src/dynarmic/ir/opt/passes.h
++++ b/src/dynarmic/ir/opt/passes.h
+@@ -33,7 +33,10 @@ struct A32GetSetEliminationOptions {
+ };
+ 
+ void PolyfillPass(IR::Block& block, const PolyfillOptions& opt);
+-void A32ConstantMemoryReads(IR::Block& block, A32::UserCallbacks* cb);
++/// Returns true if any read was replaced by its value.
++bool A32ConstantMemoryReads(IR::Block& block, A32::UserCallbacks* cb);
++/// Folds loads from read-only memory to a fixed point, and links blocks whose indirect branch turns out to have a constant target.
++void A32ConstantLoadsAndBranches(IR::Block& block, A32::UserCallbacks* cb);
+ void A32GetSetElimination(IR::Block& block, A32GetSetEliminationOptions opt);
+ void A64CallbackConfigPass(IR::Block& block, const A64::UserConfig& conf);
+ void A64GetSetElimination(IR::Block& block);

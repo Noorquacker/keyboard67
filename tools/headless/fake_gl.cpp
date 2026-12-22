@@ -22,7 +22,9 @@ GLuint g_next_id = 1;
 GLuint g_array_buffer = 0;
 
 extern FILE* g_trace;
+bool g_quiet = false;  // set by fakegl_quiet(): count calls but hash nothing (benchmarks)
 void mix(const void* p, size_t n) {
+    if (g_quiet) return;
     auto* b = static_cast<const uint8_t*>(p);
     if (g_trace && n > 8) {
         fprintf(g_trace, " <");
@@ -157,6 +159,7 @@ void parse_decls(const std::string& src, std::vector<Var>& attribs, std::vector<
 extern "C" {
 
 void fakegl_trace(FILE* f) { g_trace = f; }
+void fakegl_quiet(bool q) { g_quiet = q; }
 
 uint64_t fakegl_take_hash(uint64_t* calls, uint64_t* draws) {
     uint64_t h = g_hash;

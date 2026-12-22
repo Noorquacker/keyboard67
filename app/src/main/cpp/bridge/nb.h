@@ -179,6 +179,7 @@ void reg_data(const char* name, gaddr addr);
 // Create a callable guest stub that invokes `fn` (used for JNI function tables etc).
 gaddr make_stub(const char* name, Handler fn);
 Handler find_handler(const char* name);
+gaddr bind_override(const char* symbol);  // replacement for a function of the guest library itself, or 0
 gaddr find_data(const char* name);
 
 struct GArg {
@@ -262,9 +263,10 @@ inline void errno_from_host() { set_guest_errno(errno); }
 
 // ---------------------------------------------------------------- loaded image
 
-gaddr guest_sym(const char* name);
+gaddr guest_sym(const char* name);  // exported symbol of the guest library (0 if missing)
 u32 guest_image_id();
-bool guest_is_code(gaddr pc);  // exported symbol of the guest library (0 if missing)
+bool guest_is_code(gaddr pc);
+bool guest_is_constant(gaddr a);  // memory that never changes again (text, rodata, relocated RELRO)
 std::string symbolize(gaddr pc);
 void guest_exidx(gaddr* start, u32* count);
 

@@ -34,6 +34,8 @@ and box86 work:
 | `bridge/jni_bridge.cpp` | guest JNIEnv/JavaVM tables, 32-bit reference handles with local frames, signature-driven calls |
 | `bridge/android.cpp` | liblog, AAsset (desktop fallback reads `$NIN_ASSETS`) |
 | `bridge/entry.cpp` | JNI_OnLoad + NINLib exports |
+| `bridge/overrides.cpp` | replacements for hot functions inside the guest library (JNI class cache, memory statistics, soft-float) |
+| `bridge/warmup.cpp` | block-profile warm-up |
 
 ## Status (2026-10-21)
 
@@ -69,6 +71,40 @@ Profiled with `simpleperf` on device; fixes so far:
 | Native library preloaded on a background thread from `SoftKeyboard.onCreate` | guest static constructors overlap view/EGL creation |
 | Guest threads (with their JITs) are pooled instead of destroyed (`cpu.cpp`) | the preload thread's warm JIT is inherited by the GL thread, and by a new GL thread after the view is recreated |
 | Block-profile warm-up (`warmup.cpp`, dynarmic patch `Jit::Precompile`) | compiled block addresses are saved to `files/ninbridge-blocks.bin`; the next start precompiles them in the background (~2 s for ~130k blocks) |
+
+### December 2026: engine time per frame down ~8x
+
+Measured with `tools/headless` (`NB_BENCH=12`) on the Pixel 9a's fastest core. This is engine time
+only: the harness has no real GL driver.
+
+| | Before | After |
+|---|---|---|
+| Step, warm start | 1.47 ms | 0.163 ms |
+| Step, cold start | 1.25 ms | 0.163 ms |
+| Touch, warm start | 0.12 ms | 0.009 ms |
+| Warm-up compile (~119k blocks) | 1490 ms | ~710 ms |
+| Anonymous memory, cold start | 249 MB | 59 MB |
+| x86_64 desktop: init / step | 2550 ms / 2.0 ms | 2070 ms / 0.25 ms |
+
+| Fix | Effect |
+|---|---|
+| `JNI::initenv` override plus permanent class handles | the original flushes its map of Java classes on every native call and re-parses `Reflector` output on every frame and touch; by far the largest cost |
+| Soft-float helpers replaced with VFP code | the library was built without an FPU; float helpers were over 40% of the time left after the previous fix |
+| `Shing::getUsedMemory` override | the engine's profiler parsed `/proc/self/stat` ~45 times per frame through `ifstream` |
+| JIT folds loads from `.text` and RELRO, links constant indirect branches | 27,000 dispatcher round trips per frame were calls through the PLT and Thumb veneers |
+| Inline `ldrex`/`strex`, kernel helpers as guest code | every `std::string` refcount was an SVC |
+| Warm-up compiles blocks in first-use order | the saved profile used to be in hash order, which made warm starts *slower* per frame than cold ones |
+| Flat arrays for JIT metadata | ~150 MB less heap, half the compile time |
+| Guest text mapped from the APK instead of copied | 27 MB stays clean page cache |
+
+`NB_SELFTEST=1` checks the arithmetic replacements against the originals. They agree except where
+the library's own libgcc rounds sums wrongly (denormal floats, the last bit of some doubles).
+
+On the phone the first run after this update averaged ~15 ms per `step()` at ~57 fps. The GL thread
+used ~46% of a core meanwhile, so part of that is waiting in the driver. The old version has not been
+measured under the same conditions.
+
+### Earlier measurements (October 2026)
 
 Tap-to-keyboard: ~40 s → **~0.6 s** when the keyboard process is alive (the usual case, since
 Android starts and restarts IME processes in the background). A first run after install pays for
@@ -106,7 +142,8 @@ in logcat's `ninbridge: perf:` lines. Headless builds track live guest allocatio
 
 - NDK r27+ (`nin.ndkPath=...` in `local.properties`, or install NDK 27.2.12479018 in the SDK).
 - `git submodule update --init --recursive` (dynarmic and its externals). CMake applies the
-  patches in `app/src/main/cpp/patches/` to the dynarmic checkout, so it shows as modified.
+  patches in `app/src/main/cpp/patches/` to the dynarmic checkout, so it shows as modified. When the
+  patches change, reset the checkout first (`git checkout . && git clean -f .ninbridge-patches` in it).
 - Boost headers: found in `/usr/include` if installed, otherwise downloaded once into
   `app/src/main/cpp/.deps`.
 - Gradle 8.0 needs JDK 17 (Kotlin 1.8 cannot target JVM 21).

@@ -166,14 +166,15 @@ std::mutex g_track_mu;
 std::map<gaddr, std::pair<u32, u64>>* g_track;  // ptr -> (size, tag)
 thread_local int t_track_depth = 0;
 }  // namespace
+const bool g_track_enabled = !getenv("NB_BENCH");  // the bookkeeping would dominate timings
 void heap_track(gaddr p, u32 n, u64 tag) {
-    if (!p) return;
+    if (!p || !g_track_enabled) return;
     std::lock_guard lk(g_track_mu);
     if (!g_track) g_track = new std::map<gaddr, std::pair<u32, u64>>;
     (*g_track)[p] = {n, tag};
 }
 void heap_untrack(gaddr p) {
-    if (!p) return;
+    if (!p || !g_track_enabled) return;
     std::lock_guard lk(g_track_mu);
     if (g_track) g_track->erase(p);
 }

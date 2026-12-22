@@ -28,21 +28,7 @@ set(DYNARMIC_FRONTENDS "A32" CACHE STRING "" FORCE)
 set(DYNARMIC_USE_BUNDLED_EXTERNALS ON CACHE BOOL "" FORCE)
 set(DYNARMIC_WARNINGS_AS_ERRORS OFF CACHE BOOL "" FORCE)
 set(DYNARMIC_USE_PRECOMPILED_HEADERS OFF CACHE BOOL "" FORCE)
-# Local fixes to dynarmic, applied to the submodule checkout (idempotent).
-foreach(patch dynarmic-small-ir-pool.patch dynarmic-optional-range-tracking.patch dynarmic-skip-verification.patch dynarmic-precompile-api.patch)
-    set(_p "${CMAKE_CURRENT_SOURCE_DIR}/patches/${patch}")
-    execute_process(COMMAND git apply --reverse --check "${_p}"
-        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/third_party/dynarmic"
-        RESULT_VARIABLE _already OUTPUT_QUIET ERROR_QUIET)
-    if(NOT _already EQUAL 0)
-        execute_process(COMMAND git apply "${_p}"
-            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/third_party/dynarmic"
-            RESULT_VARIABLE _applied)
-        if(NOT _applied EQUAL 0)
-            message(FATAL_ERROR "failed to apply ${patch} to dynarmic")
-        endif()
-    endif()
-endforeach()
+include(PatchDynarmic)
 add_subdirectory(third_party/dynarmic EXCLUDE_FROM_ALL)
 
 configure_file(bridge/guest_image.S.in "${CMAKE_CURRENT_BINARY_DIR}/guest_image.S" @ONLY)
@@ -60,6 +46,7 @@ add_library(gl2jni SHARED
     bridge/libc.cpp
     bridge/loader.cpp
     bridge/memory.cpp
+    bridge/overrides.cpp
     bridge/pthread.cpp
     bridge/stdio.cpp
     bridge/warmup.cpp

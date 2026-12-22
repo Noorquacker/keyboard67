@@ -20,20 +20,13 @@ set(DYNARMIC_FRONTENDS "A32" CACHE STRING "" FORCE)
 set(DYNARMIC_USE_BUNDLED_EXTERNALS ON CACHE BOOL "" FORCE)
 set(DYNARMIC_WARNINGS_AS_ERRORS OFF CACHE BOOL "" FORCE)
 set(DYNARMIC_USE_PRECOMPILED_HEADERS OFF CACHE BOOL "" FORCE)
-foreach(patch dynarmic-small-ir-pool.patch dynarmic-optional-range-tracking.patch dynarmic-skip-verification.patch dynarmic-precompile-api.patch)
-    set(_p "${NB_SRC}/patches/${patch}")
-    execute_process(COMMAND git apply --reverse --check "${_p}" WORKING_DIRECTORY "${NB_SRC}/third_party/dynarmic"
-        RESULT_VARIABLE _already OUTPUT_QUIET ERROR_QUIET)
-    if(NOT _already EQUAL 0)
-        execute_process(COMMAND git apply "${_p}" WORKING_DIRECTORY "${NB_SRC}/third_party/dynarmic")
-    endif()
-endforeach()
+include(PatchDynarmic)
 add_subdirectory("${NB_SRC}/third_party/dynarmic" dynarmic EXCLUDE_FROM_ALL)
 
 configure_file("${NB_SRC}/bridge/guest_image.S.in" "${CMAKE_CURRENT_BINARY_DIR}/guest_image.S" @ONLY)
 
 file(GLOB NB_BRIDGE "${NB_SRC}/bridge/*.cpp" "${NB_SRC}/bridge/*.c")
-add_executable(ninheadless main.cpp fake_jni.cpp fake_gl.cpp ${NB_BRIDGE}
+add_executable(ninheadless main.cpp selftest.cpp fake_jni.cpp fake_gl.cpp ${NB_BRIDGE}
     "${CMAKE_CURRENT_BINARY_DIR}/guest_image.S")
 target_compile_definitions(ninheadless PRIVATE NB_HEADLESS=1)
 target_include_directories(ninheadless PRIVATE "${NB_SRC}/bridge")

@@ -11,7 +11,6 @@
 namespace nb {
 
 constexpr u32 kSvcReturn = 0x10;
-constexpr u32 kSvcKuserCmpxchg = 0x11;
 constexpr u32 kSvcKuserGetTls = 0x12;
 constexpr u32 kSvcKuserCmpxchg64 = 0x13;
 constexpr u32 kSvcThunkBase = 0x100;
@@ -43,6 +42,7 @@ public:
     bool MemoryWriteExclusive16(u32 vaddr, u16 value, u16 expected) override;
     bool MemoryWriteExclusive32(u32 vaddr, u32 value, u32 expected) override;
     bool MemoryWriteExclusive64(u32 vaddr, u64 value, u64 expected) override;
+    bool IsReadOnlyMemory(u32 vaddr) override { return guest_is_constant(vaddr); }
     void InterpreterFallback(u32 pc, size_t num_instructions) override;
     void CallSVC(u32 swi) override;
     void ExceptionRaised(u32 pc, Dynarmic::A32::Exception exception) override;
