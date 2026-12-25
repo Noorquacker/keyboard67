@@ -53,6 +53,12 @@ public class NINLib {
      */
     public static native boolean frameChanged();
 
+    /**
+     * Tells the engine whether the system is in dark (0) or light (1) mode; it switches between its
+     * dark and light theme on the next step(). GL thread only. 64-bit bridge only, like frameChanged().
+     */
+    public static native void setKeyboardStyle(int style);
+
     static {
         System.loadLibrary("gl2jni");
     }

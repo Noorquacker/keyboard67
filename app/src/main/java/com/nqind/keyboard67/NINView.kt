@@ -1,6 +1,7 @@
 package com.nqind.keyboard67
 
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.PixelFormat
 import android.opengl.EGL14
 import android.os.Build
@@ -29,8 +30,6 @@ import javax.microedition.khronos.opengles.GL10
 import kotlin.math.min
 
 class NINView(context: Context) : EXSurfaceView(context) {
-    var desiredRoenFullscreen = false
-    var desiredRoenPixelHeight = 800.0f
     var desiredRoenPixelWidth = 640.0f
     var xViewScaling = 1.0f
     var yViewScaling = 1.0f
@@ -288,6 +287,7 @@ class NINView(context: Context) : EXSurfaceView(context) {
                     )
                 } else {
                     SoftKeyboard.keyboard?.relayDelayedEvents()
+                    syncSystemStyle()
                     step()
                     scheduleNextFrame()
                     return
@@ -321,8 +321,38 @@ class NINView(context: Context) : EXSurfaceView(context) {
 
         var devicePortraitWidth = 640.0f
 
+        // Requested by the engine, which outlives the view (switching keyboards recreates the service
+        // and its view, not the process) and only reports changes.
         var desiredScaling = 1.0f
+        var desiredRoenPixelHeight = 800.0f
+        var desiredRoenFullscreen = false
         var lastDesiredPortrait = 640.0f
+
+        // The engine's names for the system's dark/light mode; it starts out dark.
+        private const val STYLE_DARK = 0
+        private const val STYLE_LIGHT = 1
+
+        @Volatile
+        private var systemStyle = STYLE_DARK
+        private var engineStyle = STYLE_DARK // GL thread only
+
+        fun onSystemConfiguration(config: Configuration) {
+            val night = config.uiMode and Configuration.UI_MODE_NIGHT_MASK
+            systemStyle = if (night == Configuration.UI_MODE_NIGHT_NO) STYLE_LIGHT else STYLE_DARK
+            wake()
+        }
+
+        /** Called on the GL thread before step(). */
+        private fun syncSystemStyle() {
+            val style = systemStyle
+            if (style == engineStyle) return
+            engineStyle = style
+            try {
+                NINLib.setKeyboardStyle(style)
+            } catch (e: UnsatisfiedLinkError) {
+                Log.w(TAG, "the original 32-bit library cannot follow the system theme")
+            }
+        }
 
         fun checkEglError(prompt: String?, egl: EGL10) {
             while (true) {
@@ -436,8 +466,8 @@ class NINView(context: Context) : EXSurfaceView(context) {
 
         fun adjustKeyboardDimensions(wantedRoenHeight: Float, fullscreen: Boolean) {
             Handler(Looper.getMainLooper()).post {
-                globalView.desiredRoenPixelHeight = 2.0f * wantedRoenHeight
-                globalView.desiredRoenFullscreen = fullscreen
+                desiredRoenPixelHeight = 2.0f * wantedRoenHeight
+                desiredRoenFullscreen = fullscreen
                 prin("::::::::::: onAdjustKeyboardDimension : $wantedRoenHeight // $fullscreen")
                 if (fullscreen) {
                     val metrics = globalView.resources.displayMetrics
@@ -446,14 +476,14 @@ class NINView(context: Context) : EXSurfaceView(context) {
                     val wantedratio = height / wwww
                     tracedims("fullmode metrics, after cut", wwww, height)
                     val desiredpixwidth = globalView.desiredPixelWidth
-                    globalView.desiredRoenPixelHeight = desiredpixwidth * wantedratio
+                    desiredRoenPixelHeight = desiredpixwidth * wantedratio
                     prin("Desired pixwidth : $desiredpixwidth")
                 }
                 prin("what is scaling: " + desiredScaling)
                 if (!fullscreen) {
-                    prin("Roenpixheight : " + globalView.desiredRoenPixelHeight + " from " + wantedRoenHeight)
+                    prin("Roenpixheight : " + desiredRoenPixelHeight + " from " + wantedRoenHeight)
                 } else {
-                    prin("Roenpixheight : " + globalView.desiredRoenPixelHeight)
+                    prin("Roenpixheight : " + desiredRoenPixelHeight)
                 }
                 globalView.requestLayout()
             }

@@ -156,6 +156,14 @@ JNIEXPORT jboolean JNICALL Java_com_jormy_nin_NINLib_frameChanged(JNIEnv*, jclas
     return gles_take_frame_changed() ? JNI_TRUE : JNI_FALSE;
 }
 
+// Not part of the original library's JNI interface: the engine can follow the system's dark/light
+// mode, but only its iOS front end ever told it.
+JNIEXPORT void JNICALL Java_com_jormy_nin_NINLib_setKeyboardStyle(JNIEnv* env, jclass, jint style) {
+    static const gaddr fn = need("_Z28ninkeyboard_on_keyboardstylei");
+    JniFrame frame(env);
+    call_guest(fn, {ga(u32(style))});
+}
+
 JNIEXPORT jlong JNICALL Java_com_jormy_nin_NINLib_syncTiming(JNIEnv* env, jclass cls, jlong t) {
     GUEST_FN(Java_com_jormy_nin_NINLib_syncTiming)
     return jlong(call_guest(fn, {genv, gcls, ga64(u64(t))}));

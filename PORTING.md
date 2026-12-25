@@ -124,6 +124,12 @@ timers, e.g. autospace), and while frames keep changing. Otherwise it only steps
 frame, so it is useless for this. Idle GL-thread CPU went from ~50% to ~4%. On 32-bit devices
 (original library, no `frameChanged`) the view stays continuous.
 
+**Dark/light themes** (`NINView.kt`, `NINLib.setKeyboardStyle()`). The engine keeps a dark and a light
+theme and switches between them with the system, but only its iOS version was told about the system
+setting; on Android it always believed "dark". The service now passes on Android's night mode. The
+engine's own "Dark/Light Modes" menu can still pin one theme. Not available on 32-bit devices, which
+run the original library without the bridge.
+
 ## Fixed: memory leak and crash after a few minutes of typing
 
 The guest library has two `STT_GNU_IFUNC` symbols (`__atomic_fetch_add_4`, `__atomic_add_fetch_4`),

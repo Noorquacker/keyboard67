@@ -362,10 +362,12 @@ class LazyStringRope(override var selection: SimpleCursor, override var candidat
         val builder = StringBuilder()
         if (charsBeforeCount > 0) {
             val before = getCharsBeforeCursor(charsBeforeCount)
-            // before covers [selection.min - before.length, selection.min); we want [min, min(max, selection.min))
+            // before covers [selection.min - before.length, selection.min); we want [min, min(max, selection.min)).
+            // It is shorter than asked for when the app changed its text and we still have the old selection
+            // (e.g. a chat box cleared by "send"), so either end can lie before its start.
             val fromIdx = before.length - (selection.min - min)
             val toIdx = before.length - (selection.min - minOf(max, selection.min))
-            builder.append(before.substring(maxOf(0, fromIdx), minOf(before.length, toIdx)))
+            builder.append(before.substring(maxOf(0, fromIdx), maxOf(0, toIdx)))
         }
         if (charsAtCount > 0) {
             val at = selectedText()

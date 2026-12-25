@@ -77,6 +77,27 @@ class LazyStringRopeTest {
     }
 
     @Test
+    fun `text cleared by the app behind a stale selection reads as empty`() {
+        // The word "there" is being composed in "hi there" when the app empties the field.
+        val refresher = DocumentRefresher("", 0)
+        val lazy = LazyStringRope(SimpleCursor(8, 8), SimpleCursor(3, 8), null, null, null, refresher)
+
+        assertEquals("", lazy.getCandidate().toString())
+        assertEquals("", lazy.getStringByIndex(0, 3))
+        assertEquals("", lazy.getStringByIndex(8, 108))
+    }
+
+    @Test
+    fun `text shortened by the app behind a stale selection keeps what is left`() {
+        val refresher = DocumentRefresher("ab", 2)
+        val lazy = LazyStringRope(SimpleCursor(8, 8), SimpleCursor(-1, -1), null, null, null, refresher)
+
+        assertEquals("ab", lazy.getStringByIndex(0, 8))
+        assertEquals("a", lazy.getStringByIndex(0, 7))
+        assertEquals("", lazy.getStringByIndex(0, 3))
+    }
+
+    @Test
     fun `edits before cached window shift absolute cache start`() {
         val document = "abcdefghijklmnopqrstuvwxyz"
         val cursor = 20

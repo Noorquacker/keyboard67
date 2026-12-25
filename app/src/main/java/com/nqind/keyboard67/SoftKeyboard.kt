@@ -2,6 +2,7 @@
 
 package com.nqind.keyboard67
 
+import android.content.res.Configuration
 import android.inputmethodservice.InputMethodService
 import android.os.Build
 import android.os.Handler
@@ -21,7 +22,6 @@ import com.jormy.nin.NINLib.onWordDestruction
 import com.nqind.keyboard67.BuildConfig
 import com.nqind.keyboard67.tasker.triggerBasicTaskerEvent
 import java.util.concurrent.ConcurrentLinkedQueue
-import kotlin.math.min
 
 
 class SoftKeyboard : InputMethodService() {
@@ -50,6 +50,7 @@ class SoftKeyboard : InputMethodService() {
     override fun onCreate() {
         super.onCreate()
         keyboard = this
+        NINView.onSystemConfiguration(resources.configuration)
         // Load the native engine (on 64-bit: JIT setup + guest static constructors) in the
         // background while the view and its GL surface are still being created.
         Thread({
@@ -65,6 +66,11 @@ class SoftKeyboard : InputMethodService() {
                     WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
         )
 
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        NINView.onSystemConfiguration(newConfig)
     }
 
     override fun onDestroy() {
@@ -234,7 +240,7 @@ class SoftKeyboard : InputMethodService() {
                 if (candidate != null && fromStart) {
                     val candidate = lazyString.getCandidate()
                     if (candidate != null) {
-                        val candidateBeforeSelection = candidate.substring(0, min(candidate.length, lazyString.selection.min - lazyString.candidate.min)).toByteArray().size
+                        val candidateBeforeSelection = candidateTextBeforeSelection(candidate).toByteArray().size
                         if (candidateBeforeSelection > 0) {
                             start -= candidateBeforeSelection
                             end -= candidateBeforeSelection
@@ -284,6 +290,10 @@ class SoftKeyboard : InputMethodService() {
             }
         }
 
+        /** The part of [candidate] left of the selection; empty if the selection starts before it. */
+        private fun candidateTextBeforeSelection(candidate: CharSequence): String =
+            candidate.substring(0, (lazyString.selection.min - lazyString.candidate.min).coerceIn(0, candidate.length))
+
         private fun performBackReplacement(
             rawBackIndex: Int,
             original: String,
@@ -297,7 +307,7 @@ class SoftKeyboard : InputMethodService() {
             if (lazyString.selection.max == lazyString.candidate.max) {
                 val candidate = lazyString.getCandidate()
                 if (candidate != null) {
-                    candidateBeforeSelection = candidate.substring(0, min(candidate.length, lazyString.selection.min - lazyString.candidate.min)).toByteArray().size
+                    candidateBeforeSelection = candidateTextBeforeSelection(candidate).toByteArray().size
                     if (candidateBeforeSelection > 0) {
                         backIndexBytes += candidateBeforeSelection
                     }
