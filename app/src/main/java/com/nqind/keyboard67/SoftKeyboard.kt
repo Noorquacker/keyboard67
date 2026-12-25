@@ -15,6 +15,7 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
+import com.jormy.nin.NINLib
 import com.jormy.nin.NINLib.onChangeAppOrTextbox
 import com.jormy.nin.NINLib.onExternalSelChange
 import com.jormy.nin.NINLib.onTextSelection
@@ -55,9 +56,9 @@ class SoftKeyboard : InputMethodService() {
         // background while the view and its GL surface are still being created.
         Thread({
             try {
-                Class.forName("com.jormy.nin.NINLib", true, javaClass.classLoader)
-            } catch (e: Throwable) {
-                Log.w("SoftKeyboard", "native preload failed", e)
+                NINLib.warmUp()
+            } catch (e: UnsatisfiedLinkError) {
+                Log.i("SoftKeyboard", "original 32-bit library: nothing to warm up")
             }
         }, "nin-preload").start()
         window.window?.addFlags(
@@ -448,8 +449,9 @@ class SoftKeyboard : InputMethodService() {
                             singleCharacterMode = false
                         }
 
-                        val method = if(singleCharacterMode) lazyString::getCharsBeforeCursor else lazyString::getWordsBeforeCursor
-                        Pair(lazyString.selection.min - method(count).length, lazyString.selection.min)
+                        // Whole graphemes: an emoji is two or more chars, and half of one is not valid text.
+                        val length = if (singleCharacterMode) lazyString.getGraphemesBeforeCursor(count) else lazyString.getWordsBeforeCursor(count).length
+                        Pair(lazyString.selection.min - length, lazyString.selection.min)
                     }
                 }
             }

@@ -97,6 +97,25 @@ class LazyStringRopeTest {
         assertEquals("", lazy.getStringByIndex(0, 3))
     }
 
+    private fun lazyAtEndOf(text: String) =
+        LazyStringRope(SimpleCursor(text.length), SimpleCursor(-1, -1), null, null, null, DocumentRefresher(text, text.length))
+
+    @Test
+    fun `graphemes before cursor never split a surrogate pair`() {
+        assertEquals(2, lazyAtEndOf("\uD83D\uDE2D").getGraphemesBeforeCursor(1))
+        assertEquals(2, lazyAtEndOf("hi \uD83D\uDE2D").getGraphemesBeforeCursor(1))
+        assertEquals(3, lazyAtEndOf("hi\uD83D\uDE2D!").getGraphemesBeforeCursor(2))
+        assertEquals(1, lazyAtEndOf("\uD83D\uDE2Da").getGraphemesBeforeCursor(1))
+        assertEquals(2, lazyAtEndOf("ab").getGraphemesBeforeCursor(5))
+        assertEquals(0, lazyAtEndOf("").getGraphemesBeforeCursor(1))
+    }
+
+    @Test
+    fun `graphemes and words longer than the first window are measured in full`() {
+        assertEquals(300, lazyAtEndOf("\uD83D\uDE2D".repeat(200)).getGraphemesBeforeCursor(150))
+        assertEquals(250, lazyAtEndOf("see " + "a".repeat(250)).getWordsBeforeCursor(1).length)
+    }
+
     @Test
     fun `edits before cached window shift absolute cache start`() {
         val document = "abcdefghijklmnopqrstuvwxyz"

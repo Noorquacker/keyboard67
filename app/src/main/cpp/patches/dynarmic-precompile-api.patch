@@ -2,16 +2,22 @@ diff --git a/src/dynarmic/backend/arm64/a32_interface.cpp b/src/dynarmic/backend
 index 6b38c41..dff71c3 100644
 --- a/src/dynarmic/backend/arm64/a32_interface.cpp
 +++ b/src/dynarmic/backend/arm64/a32_interface.cpp
-@@ -126,6 +126,25 @@ struct Jit::Impl final {
+@@ -126,6 +126,31 @@ struct Jit::Impl final {
          ASSERT_FALSE("Unimplemented");
      }
  
 +    void Precompile(const std::vector<u32>& pcs) {
-+        current_address_space.CompileBatch([&] {
++        const auto compile = [&] {
 +            for (const u32 pc : pcs) {
 +                current_address_space.GetOrEmit(A32::LocationDescriptor{pc, A32::PSR{0x10}, A32::FPSCR{0}});
 +            }
-+        });
++        };
++        // A batch ends with a flush of the whole code cache, which only pays off if it is a large one.
++        if (pcs.size() >= 1024) {
++            current_address_space.CompileBatch(compile);
++        } else {
++            compile();
++        }
 +    }
 +
 +    std::vector<u32> CompiledPCs() const {
@@ -28,7 +34,7 @@ index 6b38c41..dff71c3 100644
  private:
      void PerformRequestedCacheInvalidation(HaltReason hr) {
          if (Has(hr, HaltReason::CacheInvalidation)) {
-@@ -232,6 +251,14 @@ void Jit::ClearExclusiveState() {
+@@ -232,6 +257,14 @@ void Jit::ClearExclusiveState() {
      impl->ClearExclusiveState();
  }
  

@@ -13,8 +13,10 @@
 #include <initializer_list>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <type_traits>
+#include <unordered_map>
 #include <vector>
 
 namespace nb {
@@ -180,6 +182,9 @@ void reg_data(const char* name, gaddr addr);
 gaddr make_stub(const char* name, Handler fn);
 Handler find_handler(const char* name);
 gaddr bind_override(const char* symbol);  // replacement for a function of the guest library itself, or 0
+std::unordered_map<std::string_view, gaddr> emoji_hooks();  // the replacements that draw emoji (emoji.cpp)
+// Reduces the emoji browser's list to what the device can draw; false if the asset is another file.
+bool emoji_filter_list(const char* asset, std::string& data);
 gaddr find_data(const char* name);
 
 struct GArg {
@@ -226,9 +231,14 @@ struct GuestThread {
 GuestThread& cur_thread();
 void release_current_guest_thread();  // hand this thread's guest state (warm JIT) to the pool
 
+std::string app_files_dir();  // the app's private data directory; empty if there is none
+
 // Block-profile warm-up (warmup.cpp)
-void warmup_precompile();       // precompile blocks recorded by a previous run
-void warmup_note_frame();       // called per frame; saves the profile now and then
+void warmup_load();             // reads the blocks recorded by previous runs
+void warmup_precompile();       // compiles them until another thread needs the engine
+void warmup_yield();            // makes warmup_precompile() stop and waits until it has
+void warmup_note_touch();
+void warmup_note_frame();       // called per frame; compiles the rest when idle, saves the profile now and then
 
 // Offsets inside GuestThread::tls
 namespace tlsoff {

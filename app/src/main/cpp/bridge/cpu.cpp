@@ -410,6 +410,7 @@ GuestThread::~GuestThread() {
 
 GuestThread& cur_thread() {
     if (!t_slot.t) {
+        warmup_yield();
         {
             std::lock_guard lk(g_pool_mu);
             if (!g_pool.empty()) {

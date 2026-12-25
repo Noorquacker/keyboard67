@@ -36,6 +36,7 @@ and box86 work:
 | `bridge/entry.cpp` | JNI_OnLoad + NINLib exports |
 | `bridge/overrides.cpp` | replacements for hot functions inside the guest library (JNI class cache, memory statistics, soft-float) |
 | `bridge/warmup.cpp` | block-profile warm-up |
+| `bridge/emoji.cpp` | emoji drawn by Android (`EmojiRenderer.kt`), sequences kept whole |
 
 ## Status (2026-10-21)
 
@@ -70,7 +71,7 @@ Profiled with `simpleperf` on device; fixes so far:
 | Private dlmalloc for all C++ allocations in the library (`host_heap.c`, `host_new.cpp`) | scudo was ~1 s of a cold start (JIT compile churn); native heap 330 MB → ~50 MB |
 | Native library preloaded on a background thread from `SoftKeyboard.onCreate` | guest static constructors overlap view/EGL creation |
 | Guest threads (with their JITs) are pooled instead of destroyed (`cpu.cpp`) | the preload thread's warm JIT is inherited by the GL thread, and by a new GL thread after the view is recreated |
-| Block-profile warm-up (`warmup.cpp`, dynarmic patch `Jit::Precompile`) | compiled block addresses are saved to `files/ninbridge-blocks.bin`; the next start precompiles them in the background (~2 s for ~130k blocks) |
+| Block-profile warm-up (`warmup.cpp`, dynarmic patch `Jit::Precompile`) | compiled block addresses are saved to `files/ninbridge-blocks.bin`; the next start precompiles them in the background until the keyboard is ready to draw, and the rest while idle. Doing all of them first (198k blocks after two months of use) held up a cold start by 1.45 s: process start to final layout went from 2.5 s to 1.75 s |
 
 ### December 2026: typing 2.5 to 4 times faster
 
@@ -129,6 +130,13 @@ theme and switches between them with the system, but only its iOS version was to
 setting; on Android it always believed "dark". The service now passes on Android's night mode. The
 engine's own "Dark/Light Modes" menu can still pin one theme. Not available on 32-bit devices, which
 run the original library without the bridge.
+
+**Emoji** (`emoji.cpp`, `EmojiRenderer.kt`). The engine only draws white glyphs, and its emoji font is from
+2013. The bridge hooks its text rendering: emoji, including sequences such as flags and families, are drawn by
+Android with the device's font (or a font file chosen in the settings) and copied into the engine's text
+textures. Strings of nothing but emoji are drawn untinted; an emoji next to letters still takes the text color.
+The emoji browser's list (`bonusthings/ios10emojis.strext`) has everything up to Unicode 18, less what the device
+has no glyph for. Not available on 32-bit devices.
 
 ## Fixed: memory leak and crash after a few minutes of typing
 

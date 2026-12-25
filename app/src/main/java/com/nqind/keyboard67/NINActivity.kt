@@ -4,12 +4,16 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.os.Process
 import android.view.inputmethod.InputMethodManager
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -17,11 +21,16 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -38,6 +47,7 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import com.nqind.keyboard67.BuildConfig;
+import java.io.IOException
 
 @Composable
 fun ComposeSettingsTheme(
@@ -63,6 +73,50 @@ fun ComposeSettingsTheme(
     )
 }
 
+
+// Not every file provider knows the font types.
+private val FONT_TYPES = arrayOf(
+    "font/*", "application/x-font-ttf", "application/x-font-otf", "application/vnd.ms-opentype", "application/octet-stream"
+)
+
+@Composable
+fun EmojiFontSetting() {
+    val context = LocalContext.current
+    var custom by remember { mutableStateOf(EmojiRenderer.hasCustomFont(context)) }
+    var message by remember { mutableStateOf("") }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val installed = try {
+            context.contentResolver.openInputStream(uri)?.use { EmojiRenderer.installFont(context, it) } ?: false
+        } catch (e: IOException) {
+            false
+        }
+        custom = EmojiRenderer.hasCustomFont(context)
+        message = if (installed) "Used once the keyboard restarts." else "This is not a font Android can load."
+    }
+    Column(modifier = Modifier.padding(16.dp)) {
+        Text("Emoji font")
+        Text(
+            (if (custom) "Your own font file. " else "This device's own. ") + message,
+            style = MaterialTheme.typography.bodyMedium
+        )
+        Row {
+            TextButton(onClick = { picker.launch(FONT_TYPES) }) { Text("Choose file") }
+            if (custom) {
+                TextButton(onClick = {
+                    EmojiRenderer.removeFont(context)
+                    custom = false
+                    message = "Used once the keyboard restarts."
+                }) { Text("Use device font") }
+            }
+            // The engine keeps everything it has drawn, so a new font takes a new process. Android starts
+            // the keyboard again by itself.
+            if (message.startsWith("Used")) {
+                TextButton(onClick = { Process.killProcess(Process.myPid()) }) { Text("Restart now") }
+            }
+        }
+    }
+}
 
 class NINActivity : ComponentActivity() {
 
@@ -168,6 +222,7 @@ class NINActivity : ComponentActivity() {
                         SettingsCheckbox(title = { Text("Haptic Feedback") }, subtitle = {
                             Text("Clickity clackity")
                         }, state = hapticFeedbackPreference)
+                        EmojiFontSetting()
                         SettingsCheckbox(title = { Text("Dark Theme") }, subtitle = {
                             Text("Only for this page - no effect on the keyboard")
                         }, state = darkThemePreference)

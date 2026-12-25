@@ -59,13 +59,16 @@ JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void*) {
     {
         JniFrame frame(env);
         runtime_init();
-        warmup_precompile();
+        warmup_load();
     }
-    // Usually this runs on the keyboard's background preload thread: hand the now-warm JIT to
-    // whichever thread (the GL thread) calls into the engine next.
+    // Hand the JIT to whichever thread calls into the engine next.
     release_current_guest_thread();
     return JNI_VERSION_1_6;
 }
+
+// Not part of the original library. Called on a background thread once the library is loaded; not from
+// JNI_OnLoad, because Java blocks every use of the class until that has returned.
+JNIEXPORT void JNICALL Java_com_jormy_nin_NINLib_warmUp(JNIEnv*, jclass) { warmup_precompile(); }
 
 JNIEXPORT jint JNICALL Java_com_jormy_nin_NINLib_getUnicodeBackIndex(JNIEnv* env, jclass cls, jstring s, jint i) {
     GUEST_FN(Java_com_jormy_nin_NINLib_getUnicodeBackIndex)
@@ -118,6 +121,7 @@ JNIEXPORT void JNICALL Java_com_jormy_nin_NINLib_onTouchEvent(JNIEnv* env, jclas
                     ga64(u64(ts))});
     g_stats.touch += now_ms() - t0;
     ++g_stats.touches;
+    warmup_note_touch();
 }
 
 JNIEXPORT void JNICALL Java_com_jormy_nin_NINLib_onWordDestruction(JNIEnv* env, jclass cls, jstring a, jstring b) {

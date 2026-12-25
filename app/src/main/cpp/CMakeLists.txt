@@ -37,6 +37,7 @@ set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/guest_image.S" PROPERTI
 add_library(gl2jni SHARED
     bridge/android.cpp
     bridge/cpu.cpp
+    bridge/emoji.cpp
     bridge/entry.cpp
     bridge/gles.cpp
     bridge/guest_heap.c

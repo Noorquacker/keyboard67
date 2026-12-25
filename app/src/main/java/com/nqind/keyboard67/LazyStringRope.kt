@@ -396,58 +396,27 @@ class LazyStringRope(override var selection: SimpleCursor, override var candidat
         return getStringByIndex(candidate.min, candidate.max)
     }
 
+    /** Length in chars of the [count] graphemes (or words) next to [startIndex]; less if the text ends there. */
     override fun getGraphemesAtIndex(startIndex: Int, isBackwards: Boolean, isWord: Boolean, count: Int): Int {
-        var charsToGet = count
-        charsToGet = 100
-        if (isBackwards) {
-            charsToGet *= -1
-        }
-
-        var chars = getStringByIndex(startIndex, startIndex + charsToGet)
-
-        var totalLength = chars.length
-        var isLast = false;
-
         val iterator =
             if (isWord) BreakIterator.getWordInstance() else BreakIterator.getCharacterInstance()
-        iterator.setText(chars)
-        if (isBackwards) {
-            iterator.last()
-        } else {
-            iterator.first()
-        }
-        var j = 0
+        var window = 100
         while (true) {
-            for (i in j until count) {
+            val chars = getStringByIndex(startIndex, if (isBackwards) maxOf(0, startIndex - window) else startIndex + window)
+            iterator.setText(chars)
+            if (isBackwards) iterator.last() else iterator.first()
+            var found = 0
+            while (found < count) {
                 val it = if (isBackwards) iterator.previous() else iterator.next()
-
-                if (it <= 0 || it >= chars.length) {
-                    break
-                }
-                j++
+                // The edge of the window may cut a grapheme, so it does not count as a boundary.
+                if (it <= 0 || it >= chars.length) break
+                found++
             }
-
-            if (j >= count) {
+            if (found == count) {
                 return if (isBackwards) chars.length - iterator.current() else iterator.current()
             }
-
-            if (isLast) {
-                return chars.length
-            }
-
-            val oldLength = totalLength
-            totalLength *= 2
-            chars = getStringByIndex(startIndex, startIndex + totalLength * (if (isBackwards) -1 else 1))
-            if (chars.length < totalLength || totalLength == 0) {
-                isLast = true
-            }
-
-            iterator.setText(chars)
-            if (isBackwards) {
-                iterator.following(oldLength)
-            } else {
-                iterator.preceding(oldLength)
-            }
+            if (chars.length < window) return chars.length
+            window *= 2
         }
     }
 

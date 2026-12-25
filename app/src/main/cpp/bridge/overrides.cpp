@@ -168,7 +168,7 @@ constexpr GuestCode kGuestCode[] = {
 
 gaddr bind_override(const char* symbol) {
     static const auto table = [] {
-        std::unordered_map<std::string_view, gaddr> t;
+        std::unordered_map<std::string_view, gaddr> t = emoji_hooks();
         for (const Override& o : kOverrides) t[o.symbol] = make_stub(o.symbol, o.fn);
         for (const GuestCode& g : kGuestCode) {
             const u32 n = u32(std::find(g.code, std::end(g.code), kBxLr) - g.code) + 1;

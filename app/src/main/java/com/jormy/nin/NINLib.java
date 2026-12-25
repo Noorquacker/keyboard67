@@ -59,6 +59,12 @@ public class NINLib {
      */
     public static native void setKeyboardStyle(int style);
 
+    /**
+     * Compiles code the engine used in earlier runs until another thread calls into it. 64-bit bridge
+     * only. Meant for a background thread, right after this class was loaded.
+     */
+    public static native void warmUp();
+
     static {
         System.loadLibrary("gl2jni");
     }

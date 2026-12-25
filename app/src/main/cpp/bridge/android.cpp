@@ -58,6 +58,7 @@ struct Asset {
     std::string data;
 #endif
     gaddr buf = 0;
+    s32 length = -1;  // of buf, if that is not simply the file
 };
 
 std::mutex g_mu;
@@ -97,6 +98,13 @@ u32 x_asset_open(u32 mgr, const char* name, int mode) {
         delete as;
         return 0;
     }
+    if (std::string_view(name).ends_with("emojis.strext")) {
+        std::string list(static_cast<const char*>(AAsset_getBuffer(as->a)), size_t(AAsset_getLength(as->a)));
+        if (emoji_filter_list(name, list)) {
+            as->buf = gmemdup(list.data(), u32(list.size()));
+            as->length = s32(list.size());
+        }
+    }
 #else
     (void)m;
     (void)mode;
@@ -125,6 +133,7 @@ Asset* asset(u32 hnd) {
 
 s32 x_asset_length(u32 hnd) {
     Asset* as = asset(hnd);
+    if (as->length >= 0) return as->length;
 #ifdef NB_ANDROID_RUNTIME
     return s32(AAsset_getLength(as->a));
 #else
